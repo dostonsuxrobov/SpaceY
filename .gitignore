@@ -1,0 +1,12 @@
+# Godot editor / import caches — regenerated on open.
+.godot/
+*.import.bak
+
+# API credentials for the asset-generation pipeline. NEVER commit these.
+key/
+
+# Generated preview renders from tools/preview_models.py.
+out/
+
+# Local logs and scratch output.
+*.log
