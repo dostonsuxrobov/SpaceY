@@ -22,7 +22,6 @@ func _ready() -> void:
 	add_child(main)
 	await get_tree().process_frame
 	await get_tree().process_frame
-	main.paused = true                 ## we drive the sim ourselves
 	main.hud.message = ""
 	_run()
 
@@ -66,7 +65,25 @@ func _shot(name: String) -> void:
 		main.vessel.orbit().periapsis / 1000.0])
 
 
+## Capture without touching the flight model -- for the assembly screen, which
+## has no simulation to advance.
+func _shot_static(name: String) -> void:
+	await RenderingServer.frame_post_draw
+	await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png("%s/%s.png" % [OUT_DIR, name])
+	print("[shot] %s" % name)
+
+
 func _run() -> void:
+	# --- assembly building (the game opens here) --------------------------
+	await _shot_static("shot_00_assembly")
+
+	# The rest of this harness is about flight.
+	main.skip_to_flight()
+	main.paused = true                 ## we drive the sim ourselves
+	main.hud.message = ""
+
 	var v: Vessel = main.vessel
 
 	# --- on the pad ------------------------------------------------------

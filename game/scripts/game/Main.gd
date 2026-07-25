@@ -37,6 +37,12 @@ var flight: FlightView
 var map: MapView
 var hud: HUD
 var audio: AudioDirector
+var assembly: AssemblyView
+var assembly_hud: AssemblyHud
+
+## True while the player is in the assembly building rather than flying. The
+## flight model is paused there, so _physics_process does nothing at all.
+var in_assembly: bool = false
 
 var sas_on: bool = true
 var sas_mode: int = Autopilot.Mode.STABILITY
@@ -66,6 +72,10 @@ func _ready() -> void:
 	hud.message = "SHIFT to throttle up    SPACE to launch    H for help"
 	hud.message_color = HUD.TEXT
 	_msg_timer = 7.0
+
+	# The game opens in the assembly building: the player builds a vehicle and
+	# launches it rather than being handed one already on the pad.
+	_enter_assembly()
 
 
 func _new_flight() -> void:
@@ -305,6 +315,76 @@ func _update_hud(dt: float, rate: int, on_rails: bool) -> void:
 
 
 # ---------------------------------------------------------------------------
+# Assembly building
+# ---------------------------------------------------------------------------
+## Show the editor and suspend the flight model. The flight scene is kept alive
+## underneath rather than freed, so LAUNCH only has to rebuild the vessel around
+## the newly installed design.
+func _enter_assembly() -> void:
+	if assembly == null:
+		assembly = AssemblyView.new()
+		add_child(assembly)
+		assembly.build()
+		assembly_hud = AssemblyHud.new()
+		add_child(assembly_hud)
+		assembly_hud.build()
+		assembly_hud.attach_view(assembly)
+		# Open on the stock vehicle: LAUNCH works on the first press, and the
+		# player has something known-good to take apart.
+		assembly_hud.set_design(VehicleDesign.stock())
+		assembly_hud.launch_requested.connect(_on_launch_requested)
+		assembly_hud.reset_requested.connect(_on_assembly_reset)
+
+	in_assembly = true
+	paused = true
+	assembly.set_active(true)
+	assembly_hud.visible = true
+	assembly_hud.refresh()
+	hud.visible = false
+	flight.visible = false
+	flight.camera.current = false
+	map.visible = false
+	map.camera.current = false
+	# update_engine is driven from _physics_process, which is paused now, so the
+	# engine loop would otherwise hang at whatever gain it last held.
+	audio.engine.stop()
+	audio.set_music("music_menu")
+
+
+func _exit_assembly() -> void:
+	in_assembly = false
+	if assembly != null:
+		assembly.set_active(false)
+		assembly_hud.visible = false
+	hud.visible = true
+	_set_map(false)          ## also restores the flight camera and visibility
+	paused = false
+	audio.set_music("music_flight")
+
+
+func _on_launch_requested(design: VehicleDesign) -> void:
+	# install() compiles the design into the stage array VesselConfig hands the
+	# flight model; the vessel then has to be rebuilt around it.
+	design.install()
+	_new_flight()
+	_exit_assembly()
+	hud.message = "VEHICLE ON THE PAD    SHIFT to throttle up    SPACE to launch"
+	hud.message_color = HUD.TEXT
+	_msg_timer = 7.0
+
+
+func _on_assembly_reset() -> void:
+	assembly_hud.load_stock()
+
+
+## Jump straight to flight with whatever design is installed. Used by the
+## screenshot harness (scenes/Capture.gd), which wants the flight scene.
+func skip_to_flight() -> void:
+	if in_assembly:
+		_exit_assembly()
+
+
+# ---------------------------------------------------------------------------
 # Input
 # ---------------------------------------------------------------------------
 func _unhandled_input(e: InputEvent) -> void:
@@ -313,19 +393,27 @@ func _unhandled_input(e: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
 			_dragging = mb.pressed
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			(map if map_mode else flight).zoom_camera(0.88)
+			_zoom_target().zoom_camera(0.88)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			(map if map_mode else flight).zoom_camera(1.14)
+			_zoom_target().zoom_camera(1.14)
 	elif e is InputEventMouseMotion and _dragging:
 		var mm: InputEventMouseMotion = e
 		var dy: float = -mm.relative.x * 0.006
 		var dp: float = mm.relative.y * 0.006
-		if map_mode:
-			map.orbit_camera(dy, dp)
-		else:
-			flight.orbit_camera(dy, dp)
+		_zoom_target().orbit_camera(dy, dp)
 
 	if not e.is_pressed() or e.is_echo():
+		return
+
+	# B returns to the assembly building from flight. Checked before the flight
+	# bindings so it works in either direction.
+	if e is InputEventKey and (e as InputEventKey).keycode == KEY_B:
+		if not in_assembly:
+			_enter_assembly()
+		return
+
+	# The editor owns its own input; flight bindings must not leak into it.
+	if in_assembly:
 		return
 
 	if e.is_action("stage"):
@@ -365,6 +453,13 @@ func _unhandled_input(e: InputEvent) -> void:
 		hud.message = "VEHICLE RESET"
 		hud.message_color = HUD.TEXT
 		_msg_timer = 2.0
+
+
+## Whichever view the mouse should be orbiting and zooming right now.
+func _zoom_target() -> Node:
+	if in_assembly:
+		return assembly
+	return map if map_mode else flight
 
 
 func _set_warp(idx: int) -> void:

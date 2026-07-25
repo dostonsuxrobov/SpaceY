@@ -1,7 +1,7 @@
 # SpaceY
 
 A playable 3D slice of a Kerbal-Space-Program-style launch game, built in Godot 4.5.
-One mission: get a two-stage rocket from the pad into a stable orbit.
+Assemble a rocket out of parts, then fly it from the pad into a stable orbit.
 
 The point of the slice is that the flight model is **real**, not faked. Newtonian
 gravity, a hydrostatic atmosphere, pressure-dependent engine performance,
@@ -18,9 +18,51 @@ run_tests.bat
 
 ---
 
+## Building the rocket
+
+The game opens in the **assembly building**. A stock two-stage vehicle is already
+loaded, so you can press `ENTER` and fly immediately — or take it apart first.
+
+Parts stack bottom-to-top. Engines hang below the part they are mounted on and fin
+sets are surface-mounted, so neither adds height; tanks, decouplers, capsules and
+nose cones do. Everything updates live as you edit: total Δv against the ~3 400 m/s
+needed to reach orbit, per-stage TWR and burn time, and two rings drawn on the
+vehicle itself — white for the centre of mass, blue for the centre of pressure.
+**The blue ring must sit below the white one** or the rocket will not fly straight,
+and the validator will not let you launch.
+
+| Key | Action |
+| --- | --- |
+| click / `SPACE` | add the selected part |
+| `X` / right-click | remove a part |
+| `TAB` | switch between the palette and the stack |
+| `UP` / `DOWN` | move the cursor |
+| `S` | split the stage here — everything above becomes a new stage |
+| `M` | merge this stage into the one above |
+| `N` | new stage |
+| `C` / `R` | clear / reset to stock |
+| `F` | frame the vehicle |
+| `ENTER` | LAUNCH |
+| drag / wheel | orbit / zoom |
+
+Blocking problems (no engine at the bottom, no crew pod, lift-off TWR below 1,
+propellant with nothing to burn it) disable LAUNCH and say so. Warnings — an
+aerodynamically loose upper stage, for instance — are shown quietly and let you fly.
+
+The design is compiled into exactly the stage description the flight model already
+consumed, so nothing about the physics changes when you fly something you built.
+
+---
+
 ## Playing it
 
-You start clamped to the pad with a cold engine.
+`ENTER` in the assembly building puts your vehicle on the pad with a cold engine.
+Press `B` at any time to go back and rebuild.
+
+**Mission time runs at 3x wall-clock**, which puts launch to orbit at about 84
+seconds instead of four and a quarter minutes. This is time compression, not a
+different rocket: the integrator's step size is unchanged, so the trajectory is
+identical to the one a 1x build would fly. Time warp multiplies it further.
 
 | Key | Action |
 | --- | --- |
@@ -37,6 +79,7 @@ You start clamped to the pad with a cold engine.
 | `C` | cycle camera (orbit / chase / pad) |
 | `.` / `,` | time warp up / down |
 | `R` | restart |
+| `B` | back to the assembly building |
 | `H` | help overlay |
 | mouse drag / wheel | orbit camera / zoom |
 
@@ -52,6 +95,13 @@ max-Q around 10 km. When apoapsis reads ~80 km, cut the throttle and coast. Near
 apoapsis, burn horizontally (prograde, `1`) until periapsis climbs above 70 km.
 
 Press `P` at any point to watch the autopilot fly exactly that profile.
+
+**One HUD convention worth knowing.** Heading and roll are both derived from the
+nose's horizontal component, whose length is `cos(pitch)`. Pointing at the zenith
+that component vanishes, and the compass direction of a zero-length vector is not a
+number — so within about 2° of vertical the readout is *held* rather than recomputed
+and is shown dimmed. On the pad it reads a steady `090`: due east, the direction the
+gravity turn is aimed. A dimmed value is never a live one.
 
 ---
 
@@ -154,6 +204,24 @@ forward-integrated trail.
 results and conservation laws rather than recorded output, so a regression shows up
 as a broken invariant.
 
+A second suite covers the assembly layer:
+
+```bash
+godot --headless --path game --script res://tests/test_assembly.gd
+```
+
+**514 checks, all passing** — part sanity, compiled-stage shape, layout geometry,
+mass bookkeeping against `VesselConfig`, Δv against Tsiolkovsky, one deliberately
+broken design per validation rule, and the stock design actually flown to orbit
+(77.33 x 72.11 km). Every assertion was mutation-tested: seeding bugs in the data
+layer turns 111 and then 47 of them red, so none is a tautology.
+
+`res://tests/diag_ascent.gd` is a diagnostic rather than a test. It prints the
+first-30-second attitude trace and the cost of an ascent, and computes the heading
+both the old way and the guarded way so the difference is measured, not asserted:
+on the pad the body rate is exactly 0 deg/s while the old formula swings 180° per
+frame across the whole compass, and the guarded one does not move at all.
+
 Highlights from the actual run:
 
 ```
@@ -206,10 +274,11 @@ does not.
 ```
 game/
   scripts/physics/    Vec3d, CelestialBody, Orbit, VesselConfig, Vessel, Autopilot
+  scripts/build/      PartCatalogue, VehicleDesign, AssemblyView, AssemblyHud
   scripts/game/       Main, FlightView, MapView, MeshFactory, AudioDirector
   scripts/ui/         HUD, Navball
   scenes/             Main.tscn, Capture.tscn (screenshot harness)
-  tests/              test_physics.gd
+  tests/              test_physics.gd, test_assembly.gd, diag_ascent.gd
   assets/             models, textures, audio
 tools/                asset generation scripts
 out/                  rendered screenshots and model previews
