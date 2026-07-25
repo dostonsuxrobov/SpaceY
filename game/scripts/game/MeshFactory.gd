@@ -32,6 +32,19 @@ static func dir_from_latlon(lat: float, lon: float) -> Vector3:
 	return Vector3(cl * cos(lon), sin(lat), -cl * sin(lon))
 
 
+## The same direction in double precision.
+##
+## Anything that gets MULTIPLIED BY THE PLANET RADIUS must use this. A float32
+## Vector3 scaled to 6.0e5 m lands on a grid whose spacing is one float32 ULP at
+## that magnitude -- exactly 0.0625 m -- so differencing two such points (as the
+## floating origin does) leaves a residue of that order which changes every
+## frame as the vehicle moves. That residue is visible as the world jittering
+## against the rocket. Do the subtraction in Vec3d first, convert afterwards.
+static func dir_from_latlon_d(lat: float, lon: float) -> Vec3d:
+	var cl: float = cos(lat)
+	return Vec3d.c(cl * cos(lon), sin(lat), -cl * sin(lon))
+
+
 static func planet_sphere(radius: float = CelestialBody.RADIUS - GLOBE_SINK,
 						  segments: int = 192, rings: int = 96) -> ArrayMesh:
 	var st := SurfaceTool.new()

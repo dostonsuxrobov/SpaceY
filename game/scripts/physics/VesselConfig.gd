@@ -32,6 +32,46 @@ const PAYLOAD_R: float = 0.75
 const PAYLOAD_L: float = 2.00
 
 
+## The vehicle currently loaded. Null until first use, then either the stock
+## design or whatever the assembly editor compiled.
+##
+## Treat the returned array as READ-ONLY: it is shared, not copied, because
+## stages() is called from inside the RK4 derivative several hundred times a
+## second and rebuilding it there would be pure garbage.
+static var _design: Array = []
+
+
+## The active vehicle: an array of stage dictionaries, bottom stage first.
+static func stages() -> Array:
+	if _design.is_empty():
+		_design = stock_stages()
+	return _design
+
+
+## Install a design compiled by the assembly editor. Pass an empty array to go
+## back to the stock vehicle.
+static func set_design(design: Array) -> void:
+	_design = design if design != null else []
+
+
+static func reset_to_stock() -> void:
+	_design = stock_stages()
+
+
+## True when the loaded vehicle is the factory one.
+static func is_stock() -> bool:
+	if _design.is_empty():
+		return true
+	var s: Array = stock_stages()
+	if _design.size() != s.size():
+		return false
+	for i in range(s.size()):
+		if _design[i].get("name", "") != s[i]["name"] \
+				or absf(float(_design[i].get("fuel_max", -1.0)) - s[i]["fuel_max"]) > 1e-6:
+			return false
+	return true
+
+
 ## One stage: structure, propellant and its engine.
 ##
 ##   dry     : array of [mass, y_centre, radius, length] rigid components
@@ -39,7 +79,7 @@ const PAYLOAD_L: float = 2.00
 ##             tank and shrinks downward as it drains, so the centre of mass
 ##             migrates the way a real tank's does
 ##   engine  : thrust_vac (N), isp_vac / isp_sl (s), gimbal (deg), y_thrust (m)
-static func stages() -> Array:
+static func stock_stages() -> Array:
 	return [
 		{
 			"name": "Booster",

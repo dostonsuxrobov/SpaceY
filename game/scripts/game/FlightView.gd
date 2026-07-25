@@ -311,12 +311,17 @@ func update(v: Vessel, dt: float) -> void:
 
 	# --- ground cap, planted at the (rotating) launch site ---------------
 	var site_lon_now: float = site_lon + spin
-	var site_dir: Vector3 = MeshFactory.dir_from_latlon(site_lat, site_lon_now)
-	var site_world: Vector3 = site_dir * CelestialBody.RADIUS
+	# The offset is differenced in Vec3d BEFORE it narrows to a Vector3. Written
+	# the obvious way -- site_dir * RADIUS + shift, with both terms float32 and
+	# both about 6.0e5 in magnitude -- the cancellation leaves a residue of order
+	# one float32 ULP at that scale (0.0625 m). It shifts every frame as the
+	# vehicle moves, and the pad and terrain visibly shudder against the rocket.
+	# Doing the subtraction in double first makes it exact to microns.
+	var site_rel: Vector3 = _site_offset(site_lon_now, ship)
 	var surf: Basis = MeshFactory.surface_basis(site_lat, site_lon_now)
-	ground.transform = Transform3D(surf, site_world + shift)
+	ground.transform = Transform3D(surf, site_rel)
 	if pad:
-		pad.transform = Transform3D(surf, site_world + shift)
+		pad.transform = Transform3D(surf, site_rel)
 
 	# --- vessel ----------------------------------------------------------
 	var q := Quaternion(v.state.qx, v.state.qy, v.state.qz, v.state.qw).normalized()
@@ -340,6 +345,17 @@ func update(v: Vessel, dt: float) -> void:
 		env.environment.ambient_light_energy = lerpf(0.18, 0.75, atmo)
 
 	_update_camera(v, rb, dt)
+
+
+## Launch-site position relative to the vessel, in render space.
+##
+## Both endpoints sit ~6.0e5 m from the planet centre while their difference is
+## metres, so the subtraction is done in double precision and only the small
+## result is narrowed to float32.
+func _site_offset(lon_now: float, ship: Vec3d) -> Vector3:
+	var d: Vec3d = MeshFactory.dir_from_latlon_d(site_lat, lon_now)
+	var rel: Vec3d = d.mul(CelestialBody.RADIUS).sub(ship)
+	return Vector3(rel.x, rel.y, rel.z)
 
 
 func _update_exhaust(v: Vessel, rb: Basis) -> void:
@@ -443,11 +459,11 @@ func _update_camera(v: Vessel, rb: Basis, dt: float) -> void:
 			want = focus - dir * cam_dist + up * (cam_dist * 0.22)
 		CAM_PAD:
 			var spin: float = TAU / CelestialBody.SIDEREAL_PERIOD * v.mission_time
-			var site_dir: Vector3 = MeshFactory.dir_from_latlon(site_lat, site_lon + spin)
+			# This mode runs unsmoothed (k = 1.0 below), so an error here lands
+			# straight in camera.position, and look_at converts it into angular
+			# jitter -- the worst place in this file to lose precision.
 			var surf: Basis = MeshFactory.surface_basis(site_lat, site_lon + spin)
-			var site_world: Vector3 = site_dir * CelestialBody.RADIUS
-			var shift := Vector3(-v.state.r.x, -v.state.r.y, -v.state.r.z)
-			want = site_world + shift + surf * Vector3(-14.0, 9.0, 30.0)
+			want = _site_offset(site_lon + spin, v.state.r) + surf * Vector3(-14.0, 9.0, 30.0)
 		_:
 			var oy := Basis(Vector3.UP, cam_yaw)
 			var offset: Vector3 = Vector3(0.0, sin(cam_pitch), cos(cam_pitch)) * cam_dist

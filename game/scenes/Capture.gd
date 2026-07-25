@@ -31,7 +31,9 @@ func _advance(seconds: float) -> void:
 	_pending_dt += seconds
 	var n: int = int(seconds / STEP)
 	for _i in range(n):
-		main._update_guidance(STEP)
+		# Main._update_guidance now takes the stick axes plus the sub-step; this
+		# harness always flies the autopilot, so the axes are zero.
+		main._update_guidance(Vec3d.zero(), STEP)
 		main.vessel.step(STEP)
 		main._check_events()
 		if main.vessel.status == Vessel.Status.CRASHED:

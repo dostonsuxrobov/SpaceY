@@ -8,6 +8,23 @@ extends Node3D
 ## depend on their frame rate.
 
 const MAX_SUB_DT: float = 1.0 / 120.0
+
+## Mission time advances this much faster than wall-clock at warp 1.
+##
+## Nothing about the physics changes: every constant, force law and integration
+## step is untouched, and the sub-step count below scales with this so each RK4
+## step still covers at most MAX_SUB_DT of MISSION time. Only the mapping from
+## real seconds to mission seconds moves, which is what "the ascent takes too
+## long" actually is. A full autopilot ascent costs 251.7 s of mission time, so
+## this puts launch to orbit at roughly 84 real seconds.
+const BASE_TIME_SCALE: float = 3.0
+
+## Heading and roll are both derived from the nose's HORIZONTAL component, whose
+## length is cos(pitch). Below this length -- about 2 degrees from the zenith --
+## that vector has collapsed and both readouts are noise. Measured on the pad,
+## the body rate is exactly 0 deg/s while the reported heading swings 180 deg
+## between frames and covers the whole compass.
+const VERTICAL_FLOOR: float = 0.035
 const WARP_RATES: Array = [1, 2, 5, 10, 50, 100, 1000, 10000]
 const WARP_ATMO_MAX_INDEX: int = 3          ## no on-rails warp inside the air
 
@@ -84,20 +101,34 @@ func _physics_process(dt: float) -> void:
 		return
 
 	_apply_manual_throttle(dt)
-	_update_guidance(dt)
+	var manual: Vec3d = _read_manual_axes()
+
+	# Warp was only ever re-clamped on a key press, so a high rate selected on
+	# rails survived re-entry into the atmosphere. That then fell through to the
+	# integrating branch, where the sub-step cap of 400 would stretch h well past
+	# MAX_SUB_DT and quietly degrade the integration. BASE_TIME_SCALE multiplies
+	# the overshoot, so re-clamp every frame instead.
+	if warp_index > WARP_ATMO_MAX_INDEX and not vessel.can_warp():
+		warp_index = WARP_ATMO_MAX_INDEX
 
 	var rate: int = WARP_RATES[warp_index]
-	var total: float = dt * float(rate)
+	var total: float = dt * BASE_TIME_SCALE * float(rate)
 	var on_rails: bool = rate > 1 and vessel.can_warp()
 
 	if on_rails:
 		# Exact Kepler advance; hold attitude, since there are no torques.
 		vessel.state.w = Vec3d.zero()
+		_update_guidance(manual, total)
 		vessel.warp(total)
 	else:
 		var n: int = clampi(int(ceil(total / MAX_SUB_DT)), 1, 400)
 		var h: float = total / float(n)
 		for _i in range(n):
+			# Guidance runs INSIDE the loop so its cadence is fixed in mission
+			# time. Left outside, BASE_TIME_SCALE would silently coarsen the
+			# control update rate by the same factor, and the trajectory a player
+			# flies would depend on how fast the game happens to be running.
+			_update_guidance(manual, h)
 			vessel.step(h)
 			if vessel.status == Vessel.Status.CRASHED:
 				break
@@ -120,15 +151,19 @@ func _apply_manual_throttle(dt: float) -> void:
 		vessel.throttle = clampf(vessel.throttle - dt * 0.65, 0.0, 1.0)
 
 
-func _update_guidance(dt: float) -> void:
-	if autopilot_on:
-		_sas_target = autopilot.update(vessel, dt)
-		return
-
-	var manual := Vec3d.c(
+## Read the stick once per frame: input cannot change between sub-steps, so
+## polling it inside the integration loop would be pure waste.
+func _read_manual_axes() -> Vec3d:
+	return Vec3d.c(
 		Input.get_axis("pitch_up", "pitch_down"),
 		Input.get_axis("roll_left", "roll_right"),
 		Input.get_axis("yaw_left", "yaw_right"))
+
+
+func _update_guidance(manual: Vec3d, h: float) -> void:
+	if autopilot_on:
+		_sas_target = autopilot.update(vessel, h)
+		return
 
 	if manual.length() > 0.02:
 		# Direct control always wins over the hold mode.
@@ -200,17 +235,37 @@ func _update_hud(dt: float, rate: int, on_rails: bool) -> void:
 	var east: Vec3d = CelestialBody.east_at(r)
 	var nose: Vec3d = vessel.state.nose()
 
-	var pitch: float = asin(clampf(nose.dot(up), -1.0, 1.0))
-	var heading: float = fmod(atan2(nose.dot(east), nose.dot(north)) + TAU, TAU)
-
-	# Roll: where the local vertical sits within the body's own X/Z plane.
 	var body_x: Vec3d = vessel.state.body_axis(0)
 	var body_z: Vec3d = vessel.state.body_axis(2)
-	var up_perp: Vec3d = up.sub(nose.mul(up.dot(nose)))
+	var pitch: float = asin(clampf(nose.dot(up), -1.0, 1.0))
+
+	# See VERTICAL_FLOOR: near the zenith the nose has no meaningful horizontal
+	# direction, so substitute a well-conditioned stand-in and tell the HUD the
+	# number is not live, rather than presenting noise as though it were data.
+	var nose_h: Vec3d = nose.sub(up.mul(nose.dot(up)))
+	var attitude_live: bool = nose_h.length() >= VERTICAL_FLOOR
+
+	var heading: float
+	if attitude_live:
+		heading = atan2(nose_h.dot(east), nose_h.dot(north))
+	else:
+		# The compass direction the vehicle will TIP toward. A positive pitch
+		# command swings the nose along body +Z (see Vessel.gd's frame note), and
+		# body +Z is perpendicular to the nose, so it is exactly well-conditioned
+		# whenever the nose's own projection is not. On the pad this reads due
+		# east: the direction the gravity turn is set up to go.
+		var tip: Vec3d = body_z.sub(up.mul(body_z.dot(up)))
+		heading = atan2(tip.dot(east), tip.dot(north))
+	heading = fmod(heading + TAU, TAU)
+
+	# Roll, referenced so that an un-rolled vehicle pitching in its intended
+	# plane reads zero. Measuring against body X instead put an ordinary eastward
+	# gravity turn at a constant -90 deg -- a convention mismatch for a vehicle
+	# whose pitch plane is body Y-Z, not body X-Y.
 	var roll: float = 0.0
-	if up_perp.length() > 1e-6:
-		up_perp = up_perp.normalized()
-		roll = atan2(-body_z.dot(up_perp), body_x.dot(up_perp))
+	if attitude_live:
+		var up_perp: Vec3d = up.sub(nose.mul(up.dot(nose))).normalized()
+		roll = atan2(body_x.dot(up_perp), -body_z.dot(up_perp))
 
 	var sas_text: String
 	if autopilot_on:
@@ -236,6 +291,9 @@ func _update_hud(dt: float, rate: int, on_rails: bool) -> void:
 		"heading": heading,
 		"pitch": pitch,
 		"roll": roll,
+		"heading_valid": attitude_live,
+		"roll_valid": attitude_live,
+		"time_scale": BASE_TIME_SCALE * float(rate),
 		"warp": rate,
 		"rails": on_rails,
 		"cam": FlightView.CAM_NAMES[flight.cam_mode] if not map_mode else "MAP",
